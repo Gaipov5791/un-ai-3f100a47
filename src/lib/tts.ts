@@ -51,6 +51,21 @@ class AzureSpeechProvider implements SpeechProvider {
     this.stop();
     const generation = this.generation;
     await this.unlock();
+    // Split into sentences and synthesize them in parallel; play in order so the first starts sooner.
+    const parts = (text.match(/[^.!?…]+[.!?…]+["»)]*\s*|[^.!?…]+$/g) ?? [text]).map((p) => p.trim()).filter(Boolean);
+    const fetches = parts.map((part) => this.fetchAudio(part, lang, options));
+    fetches.forEach((f) => f.catch(() => undefined));
+    for (const pending of fetches) {
+      const bytes = await pending;
+      if (generation !== this.generation || !this.context || !this.analyser) return;
+      const audio = await this.context.decodeAudioData(bytes.slice(0));
+      if (generation !== this.generation) return;
+      await this.play(audio, generation, options);
+      if (generation !== this.generation) return;
+    }
+  }
+
+  private async fetchAudio(text: string, lang: Lang, options: SpeakOptions) {
     const response = await fetch("/api/public/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -60,12 +75,11 @@ class AzureSpeechProvider implements SpeechProvider {
       const body = await response.json().catch(() => null) as { scope?: TtsFailureScope } | null;
       throw new TtsError(body?.scope ?? "unavailable");
     }
-    const bytes = await response.arrayBuffer();
-    if (generation !== this.generation || !this.context || !this.analyser) return;
-    const audio = await this.context.decodeAudioData(bytes.slice(0));
-    if (generation !== this.generation) return;
+    return response.arrayBuffer();
+  }
 
-    await new Promise<void>((resolve) => {
+  private play(audio: AudioBuffer, generation: number, options: SpeakOptions) {
+    return new Promise<void>((resolve) => {
       const source = this.context!.createBufferSource();
       source.buffer = audio;
       source.connect(this.analyser!);

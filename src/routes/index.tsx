@@ -179,13 +179,17 @@ function Cockpit() {
       tick();
       audioRef.current = { stop: () => { cancelAnimationFrame(raf); stream?.getTracks().forEach((track) => track.stop()); ac.close(); setLevel(0); } };
     } catch { /* visualizer optional */ }
+    let silence: ReturnType<typeof setTimeout> | undefined;
     rec.onresult = (e: any) => {
+      clearTimeout(silence);
+      silence = setTimeout(() => { try { rec.stop(); } catch { /* already stopped */ } }, 900);
       let s = "";
       for (const r of e.results) s += r[0].transcript;
       finalText = s;
       setInput(s);
     };
     rec.onend = () => {
+      clearTimeout(silence);
       audioRef.current?.stop();
       setMode("idle");
       if (finalText) send(finalText);

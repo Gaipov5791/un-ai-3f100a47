@@ -108,11 +108,7 @@ export const Route = createFileRoute("/api/public/assistant")({
             abortSignal: request.signal,
             providerOptions: {
               openai: {
-                forceReasoning: true,
-                reasoningEffort: "low",
-                reasoningSummary: "auto",
                 store: false,
-                include: ["reasoning.encrypted_content"],
               },
             },
           });
