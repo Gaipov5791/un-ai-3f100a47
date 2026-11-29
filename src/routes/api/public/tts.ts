@@ -109,6 +109,8 @@ export const Route = createFileRoute("/api/public/tts")({
             method: "POST",
             headers: {
               "Ocp-Apim-Subscription-Key": key,
+              // Workers do not supply this automatically; Azure requires it.
+              "User-Agent": "un-ai-clinic/1.0",
               "Content-Type": "application/ssml+xml; charset=utf-8",
               "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
             },
