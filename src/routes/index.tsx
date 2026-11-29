@@ -137,7 +137,8 @@ function Cockpit() {
   async function send(text: string) {
     const content = text.trim();
     if (!content || mode === "thinking") return;
-    tts.stop();
+    // Interrupt speech without closing the audio session unlocked by the user's tap.
+    tts.cancel();
     if (voiceOn && !textMode) void tts.unlock().catch(handleVoiceError);
     setRetryReply(null);
     const next = [...messages, { role: "user" as const, content }];

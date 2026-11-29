@@ -4,7 +4,7 @@ import { AzureSpeechProvider, classifyVoiceFailure, TtsError } from "@/lib/tts";
 const options = { gender: "female" as const, sessionId: "4a102dfb-9a77-410b-946a-41e208ac3011" };
 
 function installAudio(failPlayback = false) {
-  const sources: { buffer: unknown; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; onended: (() => void) | null; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
+  const sources: { buffer: unknown; loop: boolean; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; onended: (() => void) | null; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
   const context = {
     state: "suspended",
     destination: {}, sampleRate: 24000,
@@ -14,11 +14,11 @@ function installAudio(failPlayback = false) {
     decodeAudioData: vi.fn(async () => ({ speech: true })),
     createBufferSource: () => {
       const source = {
-        buffer: null as unknown, onended: null as (() => void) | null,
+        buffer: null as unknown, loop: false, onended: null as (() => void) | null,
         connect: vi.fn(), disconnect: vi.fn(), stop: vi.fn(),
         start: vi.fn(() => {
-          if (failPlayback && sources.length > 1) throw new DOMException("Blocked", "NotAllowedError");
-          queueMicrotask(() => source.onended?.());
+          if (failPlayback && !source.loop) throw new DOMException("Blocked", "NotAllowedError");
+          if (!source.loop) queueMicrotask(() => source.onended?.());
         }),
       };
       sources.push(source);
@@ -47,14 +47,56 @@ describe("Mobile voice recovery", () => {
     expect(classifyVoiceFailure(new TtsError("disabled"))).toBe("disabled");
   });
 
-  it("starts a silent buffer during the tap before awaiting audio unlock", async () => {
+  it("starts a looping silent buffer during the tap before awaiting audio unlock", async () => {
     const { context, sources } = installAudio();
     const provider = new AzureSpeechProvider();
     const unlocking = provider.unlock();
     expect(context.resume).toHaveBeenCalledOnce();
-    expect(context.createBuffer).toHaveBeenCalledWith(1, 1, 24000);
+    expect(context.createBuffer).toHaveBeenCalledWith(1, 24000, 24000);
+    expect(sources[0]?.loop).toBe(true);
     expect(sources[0]?.start).toHaveBeenCalledOnce();
     await unlocking;
+    expect(sources[0]?.stop).not.toHaveBeenCalled();
+    provider.stop();
+    expect(sources[0]?.stop).toHaveBeenCalledOnce();
+  });
+
+  it("reuses one keep-alive loop across unlocks and recreates it after stop", async () => {
+    const { sources } = installAudio();
+    const provider = new AzureSpeechProvider();
+    await provider.unlock();
+    await provider.unlock();
+    expect(sources).toHaveLength(1);
+    provider.stop();
+    await provider.unlock();
+    expect(sources).toHaveLength(2);
+    expect(sources.every((source) => source.loop)).toBe(true);
+    provider.stop();
+  });
+
+  it("keeps the audio session alive after speech playback finishes", async () => {
+    const { sources } = installAudio();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))));
+    const provider = new AzureSpeechProvider();
+    await provider.speak("Здравствуйте.", "ru", options);
+    expect(sources).toHaveLength(2);
+    expect(sources[0]?.loop).toBe(true);
+    expect(sources[0]?.stop).not.toHaveBeenCalled();
+    expect(sources[1]?.loop).toBe(false);
+    provider.stop();
+    expect(sources[0]?.stop).toHaveBeenCalledOnce();
+  });
+
+  it("interrupts a reply without closing the unlocked mobile audio session", async () => {
+    const { sources } = installAudio();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))));
+    const provider = new AzureSpeechProvider();
+    await provider.speak("Здравствуйте.", "ru", options);
+    provider.cancel();
+    await provider.unlock();
+    expect(sources).toHaveLength(2);
+    expect(sources[0]?.stop).not.toHaveBeenCalled();
+    provider.stop();
   });
 
   it("does not accept a quota-looking response from a failing service as a real limit", async () => {

@@ -27,6 +27,7 @@ type SpeakOptions = {
 export interface SpeechProvider {
   unlock(): Promise<void>;
   speak(text: string, lang: Lang, options: SpeakOptions): Promise<void>;
+  cancel(): void;
   stop(): void;
 }
 
@@ -39,6 +40,7 @@ export class AzureSpeechProvider implements SpeechProvider {
   private context: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private playback: ActivePlayback | null = null;
+  private keepAlive: AudioBufferSourceNode | null = null;
   private generation = 0;
   private animation = 0;
 
@@ -53,13 +55,10 @@ export class AzureSpeechProvider implements SpeechProvider {
       this.analyser.connect(this.context.destination);
     }
     const context = this.context;
-    // Start a silent buffer synchronously within the original tap, before any await.
+    // Resume and start the loop synchronously inside the original tap. Unlike the old
+    // one-frame pulse, the loop keeps mobile audio sessions active while listening and awaiting AI.
     const resumed = context.state !== "running" ? context.resume() : Promise.resolve();
-    const silent = context.createBufferSource();
-    silent.buffer = context.createBuffer(1, 1, context.sampleRate);
-    silent.connect(context.destination);
-    silent.onended = () => silent.disconnect();
-    silent.start();
+    this.startKeepAlive(context);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -73,7 +72,9 @@ export class AzureSpeechProvider implements SpeechProvider {
   }
 
   async speak(text: string, lang: Lang, options: SpeakOptions) {
-    this.stop();
+    // Cancel only audible playback. The active keep-alive loop must survive this await,
+    // otherwise mobile browsers can demand a fresh tap when the AI response arrives.
+    this.cancelPlayback();
     const generation = this.generation;
     await this.unlock();
     // Split into sentences and synthesize them in parallel; play in order so the first starts sooner.
@@ -89,6 +90,27 @@ export class AzureSpeechProvider implements SpeechProvider {
       if (generation !== this.generation) return;
       await this.play(audio, generation, options);
       if (generation !== this.generation) return;
+    }
+  }
+
+  private startKeepAlive(context: AudioContext) {
+    if (this.keepAlive) return;
+    const source = context.createBufferSource();
+    source.buffer = context.createBuffer(1, context.sampleRate, context.sampleRate);
+    source.loop = true;
+    source.connect(context.destination);
+    source.onended = () => {
+      source.disconnect();
+      if (this.keepAlive === source) this.keepAlive = null;
+    };
+    this.keepAlive = source;
+    try {
+      source.start();
+    } catch (error) {
+      source.onended = null;
+      source.disconnect();
+      this.keepAlive = null;
+      throw error;
     }
   }
 
@@ -141,7 +163,7 @@ export class AzureSpeechProvider implements SpeechProvider {
     this.animation = requestAnimationFrame(() => this.animateLevel(generation, onLevel));
   }
 
-  stop() {
+  private cancelPlayback() {
     this.generation += 1;
     cancelAnimationFrame(this.animation);
     const playback = this.playback;
@@ -150,6 +172,20 @@ export class AzureSpeechProvider implements SpeechProvider {
       playback.finish();
     }
     this.playback = null;
+  }
+
+  cancel() {
+    this.cancelPlayback();
+  }
+
+  stop() {
+    this.cancelPlayback();
+    const keepAlive = this.keepAlive;
+    if (!keepAlive) return;
+    this.keepAlive = null;
+    keepAlive.onended = null;
+    try { keepAlive.stop(); } catch { /* source already ended */ }
+    keepAlive.disconnect();
   }
 }
 
