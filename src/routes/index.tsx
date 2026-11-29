@@ -202,11 +202,12 @@ function Cockpit() {
     if (voiceOn) void tts.unlock().catch(handleVoiceError);
     const rec = new SR();
     rec.lang = lang === "kk" ? "kk-KZ" : "ru-RU";
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
     rec.interimResults = true;
-    rec.continuous = true;
+    // Continuous mode on phones often never delivers a final result; one utterance per tap is reliable.
+    rec.continuous = !isMobile;
     let finalText = "";
     let stream: MediaStream | null = null;
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
     if (isMobile) {
       let raf = 0; const t0 = performance.now();
       const tick = () => { setLevel(0.35 + 0.25 * Math.sin((performance.now() - t0) / 180)); raf = requestAnimationFrame(tick); };
@@ -250,6 +251,7 @@ function Cockpit() {
       const err = e?.error;
       if (err === "not-allowed" || err === "service-not-allowed") toast.error(lang === "kk" ? "Микрофонға рұқсат беріңіз (браузер баптаулары)." : "Разрешите доступ к микрофону в настройках браузера.");
       else if (err === "no-speech") toast.error(lang === "kk" ? "Дауыс естілмеді, қайталап көріңіз." : "Речь не распознана, попробуйте ещё раз.");
+      else if (err === "language-not-supported") toast.error(lang === "kk" ? "Бұл браузер қазақ тілін тани алмайды. RU таңдаңыз немесе мәтінмен жазыңыз." : "Браузер не распознаёт этот язык. Напишите сообщение текстом.");
       else if (err && err !== "aborted") toast.error(lang === "kk" ? "Микрофон қатесі. Chrome немесе Safari браузерін ашыңыз." : "Ошибка микрофона. Откройте сайт в Chrome или Safari.");
     };
     recRef.current = rec;

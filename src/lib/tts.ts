@@ -31,105 +31,110 @@ export interface SpeechProvider {
   stop(): void;
 }
 
-type ActivePlayback = {
-  source: AudioBufferSourceNode;
-  finish: () => void;
-};
+const MAX_CHARS = 500;
+const ENVELOPE_STEP = 0.05;
 
+/** Splits text into parts of at most 500 characters, preferring sentence boundaries. */
+export function splitForTts(text: string) {
+  const parts: string[] = [];
+  let remaining = text.trim();
+  while (remaining) {
+    let end = Math.min(MAX_CHARS, remaining.length);
+    if (remaining.length > MAX_CHARS) {
+      const prefix = remaining.slice(0, MAX_CHARS);
+      const boundary = Math.max(prefix.lastIndexOf(". "), prefix.lastIndexOf("! "), prefix.lastIndexOf("? "));
+      const space = prefix.lastIndexOf(" ");
+      end = boundary > 0 ? boundary + 1 : space > 0 ? space : MAX_CHARS;
+    }
+    const part = remaining.slice(0, end).trim();
+    if (part) parts.push(part);
+    remaining = remaining.slice(end).trim();
+  }
+  return parts;
+}
+
+let silentClip: string | null = null;
+/** A 0.1 s silent WAV, played inside the user's tap to unlock the shared audio element. */
+function silentWav() {
+  if (silentClip) return silentClip;
+  const samples = 800;
+  const bytes = new Uint8Array(44 + samples);
+  const view = new DataView(bytes.buffer);
+  const text = (offset: number, value: string) => { for (let i = 0; i < value.length; i += 1) bytes[offset + i] = value.charCodeAt(i); };
+  text(0, "RIFF"); view.setUint32(4, 36 + samples, true); text(8, "WAVE");
+  text(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 8000, true); view.setUint32(28, 8000, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true);
+  text(36, "data"); view.setUint32(40, samples, true);
+  bytes.fill(128, 44);
+  let binary = "";
+  bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  silentClip = `data:audio/wav;base64,${btoa(binary)}`;
+  return silentClip;
+}
+
+/**
+ * Plays Azure MP3 replies through one reused HTMLAudioElement. Mobile browsers let an element
+ * that played inside a tap keep playing later without a new tap, and unlike Web Audio it is not
+ * muted by the iPhone silent switch. Web Audio is used only offline to measure the voice level.
+ */
 export class AzureSpeechProvider implements SpeechProvider {
-  private context: AudioContext | null = null;
-  private analyser: AnalyserNode | null = null;
-  private playback: ActivePlayback | null = null;
-  private keepAlive: AudioBufferSourceNode | null = null;
+  private audio: HTMLAudioElement | null = null;
   private generation = 0;
   private animation = 0;
   private request: AbortController | null = null;
+  private finishPlayback: (() => void) | null = null;
+
+  private element() {
+    if (!this.audio) {
+      const audio = new Audio();
+      audio.preload = "auto";
+      audio.setAttribute("playsinline", "");
+      this.audio = audio;
+    }
+    return this.audio;
+  }
 
   async unlock() {
     if (typeof window === "undefined") return;
-    if (!this.context) {
-      const AudioContextConstructor = window.AudioContext ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioContextConstructor) throw new TtsError("unavailable");
-      this.context = new AudioContextConstructor();
-      this.analyser = this.context.createAnalyser();
-      this.analyser.fftSize = 256;
-      this.analyser.connect(this.context.destination);
-    }
-    const context = this.context;
-    // Resume and start the loop synchronously inside the original tap. Unlike the old
-    // one-frame pulse, the loop keeps mobile audio sessions active while listening and awaiting AI.
-    const resumed = context.state !== "running" ? context.resume() : Promise.resolve();
-    this.startKeepAlive(context);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A reply is already audible, so the element is unlocked; never interrupt it.
+    if (this.finishPlayback) return;
+    const audio = this.element();
+    const clip = silentWav();
+    audio.src = clip;
+    let played: Promise<void> | undefined;
     try {
-      await Promise.race([
-        resumed,
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new TtsError("unavailable")), 10000); }),
-      ]);
-      if (context.state !== "running") throw new TtsError("unavailable");
-    } finally {
-      clearTimeout(timer);
+      played = audio.play();
+    } catch {
+      throw new TtsError("unavailable");
+    }
+    try {
+      await played;
+    } catch (error) {
+      // A reply replaced the silent clip before it started: that is not a failure.
+      if (audio.src !== clip || (error instanceof DOMException && error.name === "AbortError")) return;
+      throw error instanceof DOMException && error.name === "NotAllowedError" ? new TtsError("unavailable") : error;
     }
   }
 
   async speak(text: string, lang: Lang, options: SpeakOptions) {
-    // Cancel only audible playback. The active keep-alive loop must survive this await,
-    // otherwise mobile browsers can demand a fresh tap when the AI response arrives.
     this.cancelPlayback();
     const generation = this.generation;
-    await this.unlock();
-    if (generation !== this.generation) return;
-    // A normal reply is one MP3: no separate greeting or second mobile playback transition.
-    // Longer replies use bounded chunks so the server's 500-character cap never truncates them.
-    let remaining = text.trim();
     const request = new AbortController();
     this.request = request;
     try {
-    while (remaining) {
-      let end = Math.min(500, remaining.length);
-      if (remaining.length > 500) {
-        const prefix = remaining.slice(0, 500);
-        const boundary = Math.max(prefix.lastIndexOf(". "), prefix.lastIndexOf("! "), prefix.lastIndexOf("? "));
-        const space = prefix.lastIndexOf(" ");
-        end = boundary > 0 ? boundary + 1 : space > 0 ? space : 500;
+      for (const part of splitForTts(text)) {
+        const bytes = await this.fetchAudio(part, lang, options, request.signal);
+        if (generation !== this.generation) return;
+        const envelope = await this.envelope(bytes);
+        if (generation !== this.generation) return;
+        await this.play(bytes, envelope, generation, options);
+        if (generation !== this.generation) return;
       }
-      const part = remaining.slice(0, end).trim();
-      remaining = remaining.slice(end).trim();
-      const bytes = await this.fetchAudio(part, lang, options, request.signal);
-      if (generation !== this.generation || !this.context || !this.analyser) return;
-      const audio = await this.context.decodeAudioData(bytes.slice(0));
-      if (generation !== this.generation) return;
-      if (this.context.state !== "running") await this.unlock();
-      if (generation !== this.generation) return;
-      await this.play(audio, generation, options);
-      if (generation !== this.generation) return;
-    }
     } catch (error) {
       if (generation !== this.generation) return;
       throw error;
     } finally {
       if (this.request === request) this.request = null;
-    }
-  }
-
-  private startKeepAlive(context: AudioContext) {
-    if (this.keepAlive) return;
-    const source = context.createBufferSource();
-    source.buffer = context.createBuffer(1, context.sampleRate, context.sampleRate);
-    source.loop = true;
-    source.connect(context.destination);
-    source.onended = () => {
-      source.disconnect();
-      if (this.keepAlive === source) this.keepAlive = null;
-    };
-    this.keepAlive = source;
-    try {
-      source.start();
-    } catch (error) {
-      source.onended = null;
-      source.disconnect();
-      this.keepAlive = null;
-      throw error;
     }
   }
 
@@ -149,38 +154,66 @@ export class AzureSpeechProvider implements SpeechProvider {
     return response.arrayBuffer();
   }
 
-  private play(audio: AudioBuffer, generation: number, options: SpeakOptions) {
-    const context = this.context;
-    const analyser = this.analyser;
-    if (!context || !analyser || context.state !== "running") return Promise.reject(new TtsError("unavailable"));
+  /** Loudness per 50 ms for the sphere; null when the browser cannot decode offline. */
+  private async envelope(bytes: ArrayBuffer): Promise<number[] | null> {
+    const Offline = typeof OfflineAudioContext === "undefined" ? undefined : OfflineAudioContext;
+    if (!Offline) return null;
+    try {
+      const decoded = await new Offline(1, 1, 24000).decodeAudioData(bytes.slice(0));
+      const data = decoded.getChannelData(0);
+      const step = Math.max(1, Math.round(decoded.sampleRate * ENVELOPE_STEP));
+      const levels: number[] = [];
+      for (let start = 0; start < data.length; start += step) {
+        let sum = 0;
+        const end = Math.min(data.length, start + step);
+        for (let i = start; i < end; i += 1) { const value = data[i] ?? 0; sum += value * value; }
+        levels.push(Math.min(1, Math.sqrt(sum / (end - start)) * 4));
+      }
+      return levels;
+    } catch {
+      return null;
+    }
+  }
+
+  private play(bytes: ArrayBuffer, envelope: number[] | null, generation: number, options: SpeakOptions) {
+    const audio = this.element();
+    const url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
     return new Promise<void>((resolve, reject) => {
-      const source = context.createBufferSource();
-      source.buffer = audio;
-      source.connect(analyser);
-      let finished = false;
-      const finish = (success = true) => {
-        if (finished) return;
-        finished = true;
+      let done = false;
+      const cleanup = () => {
+        audio.onended = null;
+        audio.onerror = null;
         cancelAnimationFrame(this.animation);
         options.onLevel?.(0);
-        if (this.playback?.source === source) this.playback = null;
-        source.disconnect();
-        if (success) resolve();
+        URL.revokeObjectURL(url);
+        if (this.finishPlayback === finish) this.finishPlayback = null;
       };
-      source.onended = () => finish();
-      this.playback = { source, finish: () => finish() };
-      try { source.start(); } catch (error) { finish(false); reject(error); return; }
-      this.animateLevel(generation, options.onLevel);
+      const finish = () => { if (done) return; done = true; cleanup(); resolve(); };
+      const fail = (error: unknown) => { if (done) return; done = true; cleanup(); reject(error); };
+      this.finishPlayback = finish;
+      audio.onended = finish;
+      audio.onerror = () => fail(new TtsError("unavailable"));
+      audio.src = url;
+      let played: Promise<void> | undefined;
+      try {
+        played = audio.play();
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      Promise.resolve(played).then(
+        () => { if (!done) this.animateLevel(audio, envelope, generation, options.onLevel); },
+        (error: unknown) => { if (generation !== this.generation) finish(); else fail(error); },
+      );
     });
   }
 
-  private animateLevel(generation: number, onLevel?: (level: number) => void) {
-    if (!this.analyser || generation !== this.generation || !this.playback) return;
-    const values = new Uint8Array(this.analyser.frequencyBinCount);
-    this.analyser.getByteFrequencyData(values);
-    const average = values.reduce((sum, value) => sum + value, 0) / values.length;
-    onLevel?.(Math.min(1, average / 70));
-    this.animation = requestAnimationFrame(() => this.animateLevel(generation, onLevel));
+  private animateLevel(audio: HTMLAudioElement, envelope: number[] | null, generation: number, onLevel?: (level: number) => void) {
+    if (generation !== this.generation || !this.finishPlayback) return;
+    const time = audio.currentTime;
+    const level = envelope ? envelope[Math.floor(time / ENVELOPE_STEP)] ?? 0 : 0.45 + 0.3 * Math.sin(time * 9);
+    onLevel?.(level);
+    this.animation = requestAnimationFrame(() => this.animateLevel(audio, envelope, generation, onLevel));
   }
 
   private cancelPlayback() {
@@ -188,12 +221,12 @@ export class AzureSpeechProvider implements SpeechProvider {
     this.request?.abort();
     this.request = null;
     cancelAnimationFrame(this.animation);
-    const playback = this.playback;
-    if (playback) {
-      try { playback.source.stop(); } catch { /* source already ended */ }
-      playback.finish();
+    const finish = this.finishPlayback;
+    if (finish) {
+      this.audio?.pause();
+      finish();
     }
-    this.playback = null;
+    this.finishPlayback = null;
   }
 
   cancel() {
@@ -202,12 +235,7 @@ export class AzureSpeechProvider implements SpeechProvider {
 
   stop() {
     this.cancelPlayback();
-    const keepAlive = this.keepAlive;
-    if (!keepAlive) return;
-    this.keepAlive = null;
-    keepAlive.onended = null;
-    try { keepAlive.stop(); } catch { /* source already ended */ }
-    keepAlive.disconnect();
+    this.audio?.pause();
   }
 }
 
