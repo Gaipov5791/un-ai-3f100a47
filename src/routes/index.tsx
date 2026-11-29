@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import { t, type Lang } from "@/lib/i18n";
-import { tts } from "@/lib/tts";
+import { tts, TtsError, classifyVoiceFailure, type VoiceFailure } from "@/lib/tts";
 import type { VoiceGender } from "@/lib/tts.shared";
 import { cn } from "@/lib/utils";
 
@@ -40,20 +40,23 @@ function Cockpit() {
   const [gender, setGender] = useState<VoiceGender>("female");
   const [sessionId, setSessionId] = useState("");
   const [textMode, setTextMode] = useState(false);
-  const [voiceNotice, setVoiceNotice] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<VoiceFailure | null>(null);
+  const [retryReply, setRetryReply] = useState<string | null>(null);
   const callId = useRef<string>("");
   const recRef = useRef<any>(null);
   const audioRef = useRef<{ stop: () => void } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const qc = useQueryClient();
 
-  const activateTextMode = useCallback(() => {
-    tts.stop();
-    setLevel(0);
-    setMode("idle");
-    setVoiceOn(false);
-    setTextMode(true);
-    setVoiceNotice(true);
+  const handleVoiceError = useCallback((error: unknown) => {
+    const failure = classifyVoiceFailure(error);
+    setVoiceNotice(failure);
+    if (failure === "limit" || failure === "disabled") {
+      tts.stop();
+      setLevel(0);
+      setVoiceOn(false);
+      setTextMode(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -71,6 +74,7 @@ function Cockpit() {
   useEffect(() => {
     tts.stop();
     setMode("idle");
+    setRetryReply(null);
     setMessages([{ role: "assistant", content: t[lang].greeting }]);
   }, [lang]);
 
@@ -79,13 +83,17 @@ function Cockpit() {
     let active = true;
     fetch(`/api/public/tts?session_id=${encodeURIComponent(sessionId)}`)
       .then(async (response) => {
-        if (!response.ok) throw new Error("quota");
-        return response.json() as Promise<{ available?: boolean }>;
+        if (!response.ok) throw new TtsError("unavailable");
+        return response.json() as Promise<{ available?: boolean; scope?: string }>;
       })
-      .then((quota) => { if (active && !quota.available) activateTextMode(); })
-      .catch(() => { if (active) activateTextMode(); });
+      .then((quota) => {
+        if (!active || quota.available !== false) return;
+        const scope = quota.scope;
+        handleVoiceError(new TtsError(scope === "global" || scope === "user_daily" || scope === "user_monthly" || scope === "disabled" || scope === "rate_limited" ? scope : "unavailable"));
+      })
+      .catch((error) => { if (active) handleVoiceError(error); });
     return () => { active = false; };
-  }, [sessionId, activateTextMode]);
+  }, [sessionId, handleVoiceError]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
@@ -110,13 +118,16 @@ function Cockpit() {
     return () => { supabase.removeChannel(ch); };
   }, [qc]);
 
-  async function speakReply(text: string) {
-    if (!voiceOn || textMode || !sessionId) { setMode("idle"); return; }
+  async function speakReply(text: string, retry = false) {
+    if ((!retry && (!voiceOn || textMode)) || !sessionId) { setMode("idle"); return; }
     setMode("speaking");
     try {
       await tts.speak(text, lang, { gender, sessionId, onLevel: setLevel });
-    } catch {
-      activateTextMode();
+      setRetryReply(null);
+      setVoiceNotice(null);
+    } catch (error) {
+      setRetryReply(text);
+      handleVoiceError(error);
     } finally {
       setLevel(0);
       setMode((current) => current === "speaking" ? "idle" : current);
@@ -127,7 +138,8 @@ function Cockpit() {
     const content = text.trim();
     if (!content || mode === "thinking") return;
     tts.stop();
-    if (voiceOn && !textMode) void tts.unlock().catch(activateTextMode);
+    if (voiceOn && !textMode) void tts.unlock().catch(handleVoiceError);
+    setRetryReply(null);
     const next = [...messages, { role: "user" as const, content }];
     setMessages(next);
     setInput("");
@@ -150,12 +162,11 @@ function Cockpit() {
   }
 
   async function toggleMic() {
-    if (textMode) return;
     if (mode === "listening") { recRef.current?.stop(); return; }
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) { toast.error(L.noMic); return; }
     tts.stop();
-    if (voiceOn) void tts.unlock().catch(activateTextMode);
+    if (voiceOn) void tts.unlock().catch(handleVoiceError);
     const rec = new SR();
     rec.lang = lang === "kk" ? "kk-KZ" : "ru-RU";
     rec.interimResults = true;
@@ -230,7 +241,7 @@ function Cockpit() {
               </button>
             ))}
           </div>
-          <Button variant="outline" size="icon" className="h-8 w-8 sm:h-9 sm:w-9" disabled={textMode} onClick={() => { if (voiceOn) tts.stop(); else void tts.unlock().catch(activateTextMode); setVoiceOn((value) => !value); }} aria-label="Голос ассистента">
+          <Button variant="outline" size="icon" className="h-8 w-8 sm:h-9 sm:w-9" onClick={() => { if (voiceOn) tts.stop(); else { void tts.unlock().catch(handleVoiceError); setTextMode(false); setVoiceNotice(null); } setVoiceOn((value) => !value); }} aria-label="Голос ассистента">
             {voiceOn ? <Volume2 /> : <VolumeX />}
           </Button>
           <Button asChild variant="secondary" size="sm" className="px-2.5 sm:px-3"><Link to="/reception" aria-label={L.reception}><LayoutDashboard /> <span className="hidden sm:inline">{L.reception}</span></Link></Button>
@@ -251,7 +262,7 @@ function Cockpit() {
           </div>
           <div className="aspect-square w-full max-w-[460px] md:min-h-0 md:w-auto md:max-w-full md:flex-1"><AcousticSphere level={level} mode={mode} /></div>
           <p className="mt-2 shrink-0 font-display text-sm tracking-wide text-muted-foreground">{modeLabel}</p>
-          <button onClick={toggleMic} disabled={textMode || mode === "thinking"} aria-label="Микрофон"
+          <button onClick={toggleMic} disabled={mode === "thinking"} aria-label="Микрофон"
             className={cn("mt-3 flex h-16 w-16 shrink-0 items-center sm:h-20 sm:w-20 justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-40", mode === "listening" ? "bg-accent text-accent-foreground animate-pulse" : "bg-primary text-primary-foreground hover:scale-105")}>
             {mode === "listening" ? <MicOff className="h-8 w-8" /> : <Mic className="h-8 w-8" />}
           </button>
@@ -268,8 +279,9 @@ function Cockpit() {
           </div>
           {voiceNotice && (
             <div className="border-b border-border bg-secondary/60 px-5 py-3 text-xs leading-relaxed text-secondary-foreground">
-              <p>{L.voiceLimit}</p>
-              <Button size="sm" variant="outline" className="mt-2" onClick={() => setVoiceNotice(false)}>{L.continueText}</Button>
+              <p>{voiceNotice === "limit" ? L.voiceLimit : voiceNotice === "disabled" ? L.voiceDisabled : voiceNotice === "rate_limited" ? L.voiceRateLimited : L.voiceUnavailable}</p>
+              {retryReply && (voiceNotice === "unavailable" || voiceNotice === "rate_limited") && <Button size="sm" variant="outline" className="mt-2 mr-2" disabled={mode === "thinking" || mode === "speaking"} onClick={() => { void tts.unlock().catch(handleVoiceError); setVoiceOn(true); setTextMode(false); void speakReply(retryReply, true); }}><Volume2 />{L.retryVoice}</Button>}
+              <Button size="sm" variant="outline" className="mt-2" onClick={() => setVoiceNotice(null)}>{L.continueText}</Button>
             </div>
           )}
           <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto p-5">

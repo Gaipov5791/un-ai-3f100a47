@@ -10,6 +10,14 @@ export class TtsError extends Error {
   }
 }
 
+export type VoiceFailure = "limit" | "disabled" | "rate_limited" | "unavailable";
+
+export function classifyVoiceFailure(error: unknown): VoiceFailure {
+  if (!(error instanceof TtsError)) return "unavailable";
+  if (["user_daily", "user_monthly", "global"].includes(error.scope)) return "limit";
+  return error.scope === "disabled" || error.scope === "rate_limited" ? error.scope : "unavailable";
+}
+
 type SpeakOptions = {
   gender: VoiceGender;
   sessionId: string;
@@ -27,7 +35,7 @@ type ActivePlayback = {
   finish: () => void;
 };
 
-class AzureSpeechProvider implements SpeechProvider {
+export class AzureSpeechProvider implements SpeechProvider {
   private context: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private playback: ActivePlayback | null = null;
@@ -44,7 +52,24 @@ class AzureSpeechProvider implements SpeechProvider {
       this.analyser.fftSize = 256;
       this.analyser.connect(this.context.destination);
     }
-    if (this.context.state === "suspended") await this.context.resume();
+    const context = this.context;
+    // Start a silent buffer synchronously within the original tap, before any await.
+    const resumed = context.state !== "running" ? context.resume() : Promise.resolve();
+    const silent = context.createBufferSource();
+    silent.buffer = context.createBuffer(1, 1, context.sampleRate);
+    silent.connect(context.destination);
+    silent.onended = () => silent.disconnect();
+    silent.start();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        resumed,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new TtsError("unavailable")), 1500); }),
+      ]);
+      if (context.state !== "running") throw new TtsError("unavailable");
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async speak(text: string, lang: Lang, options: SpeakOptions) {
@@ -60,6 +85,8 @@ class AzureSpeechProvider implements SpeechProvider {
       if (generation !== this.generation || !this.context || !this.analyser) return;
       const audio = await this.context.decodeAudioData(bytes.slice(0));
       if (generation !== this.generation) return;
+      if (this.context.state !== "running") await this.unlock();
+      if (generation !== this.generation) return;
       await this.play(audio, generation, options);
       if (generation !== this.generation) return;
     }
@@ -73,29 +100,34 @@ class AzureSpeechProvider implements SpeechProvider {
     });
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { scope?: TtsFailureScope } | null;
-      throw new TtsError(body?.scope ?? "unavailable");
+      const scope = body?.scope;
+      const knownScopes: TtsFailureScope[] = ["user_daily", "user_monthly", "global", "disabled", "rate_limited"];
+      throw new TtsError(response.status === 429 && scope && knownScopes.includes(scope) ? scope : "unavailable");
     }
     return response.arrayBuffer();
   }
 
   private play(audio: AudioBuffer, generation: number, options: SpeakOptions) {
-    return new Promise<void>((resolve) => {
-      const source = this.context!.createBufferSource();
+    const context = this.context;
+    const analyser = this.analyser;
+    if (!context || !analyser || context.state !== "running") return Promise.reject(new TtsError("unavailable"));
+    return new Promise<void>((resolve, reject) => {
+      const source = context.createBufferSource();
       source.buffer = audio;
-      source.connect(this.analyser!);
+      source.connect(analyser);
       let finished = false;
-      const finish = () => {
+      const finish = (success = true) => {
         if (finished) return;
         finished = true;
         cancelAnimationFrame(this.animation);
         options.onLevel?.(0);
         if (this.playback?.source === source) this.playback = null;
         source.disconnect();
-        resolve();
+        if (success) resolve();
       };
-      source.onended = finish;
-      this.playback = { source, finish };
-      source.start();
+      source.onended = () => finish();
+      this.playback = { source, finish: () => finish() };
+      try { source.start(); } catch (error) { finish(false); reject(error); return; }
       this.animateLevel(generation, options.onLevel);
     });
   }
@@ -112,7 +144,11 @@ class AzureSpeechProvider implements SpeechProvider {
   stop() {
     this.generation += 1;
     cancelAnimationFrame(this.animation);
-    this.playback?.finish();
+    const playback = this.playback;
+    if (playback) {
+      try { playback.source.stop(); } catch { /* source already ended */ }
+      playback.finish();
+    }
     this.playback = null;
   }
 }
