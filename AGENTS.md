@@ -37,3 +37,4 @@ use the editor.
 - Public assistant/API lookups and cancellations must verify the caller-supplied phone (and name for lookups) against the appointment before revealing or changing it.
 - Azure Speech synthesis is server-only in `src/routes/api/public/tts.ts`, with atomic database quotas and private MP3 caching; browser playback uses `src/lib/tts.ts` and must never expose Azure secrets or fall back to `speechSynthesis`.
 - Browser voice failures are classified separately from server-confirmed quotas; unlock Web Audio inside user gestures and keep microphone input/retry available after playback failures so mobile restrictions cannot masquerade as exhausted budgets.
+- Synthesize ordinary replies as one MP3, chunking only above the server character cap; guard async UI updates with a turn identifier and detach cancelled recognition callbacks so stale events cannot interrupt the next reply.

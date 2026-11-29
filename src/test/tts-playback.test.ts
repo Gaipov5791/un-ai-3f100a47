@@ -29,9 +29,83 @@ function installAudio(failPlayback = false) {
   return { context, sources };
 }
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Mobile voice recovery", () => {
+  it("synthesizes the greeting and the rest of the reply in one audio request", async () => {
+    const { sources } = installAudio();
+    const bodies: string[] = [];
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)).text);
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    vi.stubGlobal("fetch", fetch);
+    const text = "Добрый день! К какому врачу вы хотите записаться?";
+    await new AzureSpeechProvider().speak(text, "ru", options);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(bodies).toEqual([text]);
+    expect(sources.filter((source) => !source.loop)).toHaveLength(1);
+  });
+
+  it("preserves the entire long reply without exceeding the server character cap", async () => {
+    installAudio();
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)).text);
+      return new Response(new Uint8Array([1, 2, 3]));
+    }));
+    const text = "Добрый день! " + "Расскажите о ваших жалобах. ".repeat(30).trim();
+    await new AzureSpeechProvider().speak(text, "ru", options);
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.every((body) => body.length <= 500)).toBe(true);
+    expect(bodies.join(" ")).toBe(text);
+  });
+
+  it("allows a slow mobile resume to finish instead of failing after 1.5 seconds", async () => {
+    vi.useFakeTimers();
+    const { context } = installAudio();
+    context.resume.mockImplementation(() => new Promise<void>((resolve) => {
+      setTimeout(() => { context.state = "running"; resolve(); }, 2000);
+    }));
+    const unlocking = new AzureSpeechProvider().unlock();
+    const result = expect(unlocking).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2000);
+    await result;
+  });
+
+  it("does not request stale audio when cancelled during unlock", async () => {
+    const { context } = installAudio();
+    let resume: (() => void) | undefined;
+    context.resume.mockImplementation(() => new Promise<void>((resolve) => {
+      resume = () => { context.state = "running"; resolve(); };
+    }));
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const provider = new AzureSpeechProvider();
+    const speaking = provider.speak("Добрый день!", "ru", options);
+    provider.cancel();
+    resume?.();
+    await speaking;
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("aborts a pending old audio request when a new reply interrupts it", async () => {
+    installAudio();
+    let signal: AbortSignal | null | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      signal = init.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError")));
+      });
+    }));
+    const provider = new AzureSpeechProvider();
+    const speaking = provider.speak("Добрый день!", "ru", options);
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    provider.cancel();
+    await expect(speaking).resolves.toBeUndefined();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it("does not classify autoplay denial as an exhausted limit", () => {
     expect(classifyVoiceFailure(new DOMException("Blocked", "NotAllowedError"))).toBe("unavailable");
   });

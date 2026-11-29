@@ -43,6 +43,7 @@ export class AzureSpeechProvider implements SpeechProvider {
   private keepAlive: AudioBufferSourceNode | null = null;
   private generation = 0;
   private animation = 0;
+  private request: AbortController | null = null;
 
   async unlock() {
     if (typeof window === "undefined") return;
@@ -63,7 +64,7 @@ export class AzureSpeechProvider implements SpeechProvider {
     try {
       await Promise.race([
         resumed,
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new TtsError("unavailable")), 1500); }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new TtsError("unavailable")), 10000); }),
       ]);
       if (context.state !== "running") throw new TtsError("unavailable");
     } finally {
@@ -77,12 +78,24 @@ export class AzureSpeechProvider implements SpeechProvider {
     this.cancelPlayback();
     const generation = this.generation;
     await this.unlock();
-    // Split into sentences and synthesize them in parallel; play in order so the first starts sooner.
-    const parts = (text.match(/[^.!?…]+[.!?…]+["»)]*\s*|[^.!?…]+$/g) ?? [text]).map((p) => p.trim()).filter(Boolean);
-    const fetches = parts.map((part) => this.fetchAudio(part, lang, options));
-    fetches.forEach((f) => f.catch(() => undefined));
-    for (const pending of fetches) {
-      const bytes = await pending;
+    if (generation !== this.generation) return;
+    // A normal reply is one MP3: no separate greeting or second mobile playback transition.
+    // Longer replies use bounded chunks so the server's 500-character cap never truncates them.
+    let remaining = text.trim();
+    const request = new AbortController();
+    this.request = request;
+    try {
+    while (remaining) {
+      let end = Math.min(500, remaining.length);
+      if (remaining.length > 500) {
+        const prefix = remaining.slice(0, 500);
+        const boundary = Math.max(prefix.lastIndexOf(". "), prefix.lastIndexOf("! "), prefix.lastIndexOf("? "));
+        const space = prefix.lastIndexOf(" ");
+        end = boundary > 0 ? boundary + 1 : space > 0 ? space : 500;
+      }
+      const part = remaining.slice(0, end).trim();
+      remaining = remaining.slice(end).trim();
+      const bytes = await this.fetchAudio(part, lang, options, request.signal);
       if (generation !== this.generation || !this.context || !this.analyser) return;
       const audio = await this.context.decodeAudioData(bytes.slice(0));
       if (generation !== this.generation) return;
@@ -90,6 +103,12 @@ export class AzureSpeechProvider implements SpeechProvider {
       if (generation !== this.generation) return;
       await this.play(audio, generation, options);
       if (generation !== this.generation) return;
+    }
+    } catch (error) {
+      if (generation !== this.generation) return;
+      throw error;
+    } finally {
+      if (this.request === request) this.request = null;
     }
   }
 
@@ -114,11 +133,12 @@ export class AzureSpeechProvider implements SpeechProvider {
     }
   }
 
-  private async fetchAudio(text: string, lang: Lang, options: SpeakOptions) {
+  private async fetchAudio(text: string, lang: Lang, options: SpeakOptions, signal: AbortSignal) {
     const response = await fetch("/api/public/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, lang, gender: options.gender, session_id: options.sessionId }),
+      signal,
     });
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { scope?: TtsFailureScope } | null;
@@ -165,6 +185,8 @@ export class AzureSpeechProvider implements SpeechProvider {
 
   private cancelPlayback() {
     this.generation += 1;
+    this.request?.abort();
+    this.request = null;
     cancelAnimationFrame(this.animation);
     const playback = this.playback;
     if (playback) {

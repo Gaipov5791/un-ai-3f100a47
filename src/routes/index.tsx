@@ -47,6 +47,20 @@ function Cockpit() {
   const audioRef = useRef<{ stop: () => void } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const qc = useQueryClient();
+  const turnRef = useRef(0);
+  const busyRef = useRef(false);
+
+  function cancelRecognition() {
+    const rec = recRef.current;
+    recRef.current = null;
+    if (rec) {
+      rec.onend = null;
+      rec.onerror = null;
+      rec.onresult = null;
+      try { rec.abort(); } catch { /* already ended */ }
+    }
+    audioRef.current?.stop();
+  }
 
   const handleVoiceError = useCallback((error: unknown) => {
     const failure = classifyVoiceFailure(error);
@@ -68,10 +82,13 @@ function Cockpit() {
     }
     setSessionId(id);
     if (localStorage.getItem("un-ai-assistant-voice") === "male") setGender("male");
-    return () => tts.stop();
+    return () => { turnRef.current += 1; cancelRecognition(); tts.stop(); };
   }, []);
 
   useEffect(() => {
+    turnRef.current += 1;
+    busyRef.current = false;
+    cancelRecognition();
     tts.stop();
     setMode("idle");
     setRetryReply(null);
@@ -118,25 +135,33 @@ function Cockpit() {
     return () => { supabase.removeChannel(ch); };
   }, [qc]);
 
-  async function speakReply(text: string, retry = false) {
+  async function speakReply(text: string, retry = false, turn = turnRef.current) {
+    if (turn !== turnRef.current) return;
     if ((!retry && (!voiceOn || textMode)) || !sessionId) { setMode("idle"); return; }
     setMode("speaking");
     try {
       await tts.speak(text, lang, { gender, sessionId, onLevel: setLevel });
+      if (turn !== turnRef.current) return;
       setRetryReply(null);
       setVoiceNotice(null);
     } catch (error) {
+      if (turn !== turnRef.current) return;
       setRetryReply(text);
       handleVoiceError(error);
     } finally {
-      setLevel(0);
-      setMode((current) => current === "speaking" ? "idle" : current);
+      if (turn === turnRef.current) {
+        setLevel(0);
+        setMode((current) => current === "speaking" ? "idle" : current);
+      }
     }
   }
 
   async function send(text: string) {
     const content = text.trim();
-    if (!content || mode === "thinking") return;
+    if (!content || busyRef.current) return;
+    busyRef.current = true;
+    const turn = ++turnRef.current;
+    cancelRecognition();
     // Interrupt speech without closing the audio session unlocked by the user's tap.
     tts.cancel();
     if (voiceOn && !textMode) void tts.unlock().catch(handleVoiceError);
@@ -152,11 +177,15 @@ function Cockpit() {
         body: JSON.stringify({ call_id: callId.current, lang, messages: next.slice(-30) }),
       });
       const data = await res.json();
+      if (turn !== turnRef.current) return;
       if (!res.ok) throw new Error(data.error ?? "Ошибка");
       setMessages((m) => [...m, { role: "assistant", content: data.reply }]);
       if (data.actions?.some((a: any) => a.type === "booking" && a.data?.ok)) toast.success(lang === "kk" ? "Жазылу расталды" : "Запись подтверждена");
-      void speakReply(data.reply);
+      busyRef.current = false;
+      void speakReply(data.reply, false, turn);
     } catch (e) {
+      if (turn !== turnRef.current) return;
+      busyRef.current = false;
       toast.error((e as Error).message);
       setMode("idle");
     }
@@ -166,11 +195,15 @@ function Cockpit() {
     if (mode === "listening") { recRef.current?.stop(); return; }
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) { toast.error(L.noMic); return; }
-    tts.stop();
+    if (busyRef.current) return;
+    turnRef.current += 1;
+    cancelRecognition();
+    tts.cancel();
     if (voiceOn) void tts.unlock().catch(handleVoiceError);
     const rec = new SR();
     rec.lang = lang === "kk" ? "kk-KZ" : "ru-RU";
     rec.interimResults = true;
+    rec.continuous = true;
     let finalText = "";
     let stream: MediaStream | null = null;
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
@@ -193,8 +226,9 @@ function Cockpit() {
     } catch { /* visualizer optional */ }
     let silence: ReturnType<typeof setTimeout> | undefined;
     rec.onresult = (e: any) => {
+      if (recRef.current !== rec) return;
       clearTimeout(silence);
-      silence = setTimeout(() => { try { rec.stop(); } catch { /* already stopped */ } }, 900);
+      silence = setTimeout(() => { if (recRef.current !== rec) return; try { rec.stop(); } catch { /* already stopped */ } }, 2000);
       let s = "";
       for (const r of e.results) s += r[0].transcript;
       finalText = s;
@@ -202,11 +236,16 @@ function Cockpit() {
     };
     rec.onend = () => {
       clearTimeout(silence);
+      if (recRef.current !== rec) return;
+      recRef.current = null;
       audioRef.current?.stop();
       setMode("idle");
       if (finalText) send(finalText);
     };
     rec.onerror = (e: any) => {
+      clearTimeout(silence);
+      if (recRef.current !== rec) return;
+      finalText = "";
       audioRef.current?.stop(); setMode("idle");
       const err = e?.error;
       if (err === "not-allowed" || err === "service-not-allowed") toast.error(lang === "kk" ? "Микрофонға рұқсат беріңіз (браузер баптаулары)." : "Разрешите доступ к микрофону в настройках браузера.");
@@ -219,7 +258,11 @@ function Cockpit() {
   }
 
   function chooseGender(value: VoiceGender) {
+    turnRef.current += 1;
+    busyRef.current = false;
+    cancelRecognition();
     tts.stop();
+    setMode("idle");
     setGender(value);
     localStorage.setItem("un-ai-assistant-voice", value);
   }
