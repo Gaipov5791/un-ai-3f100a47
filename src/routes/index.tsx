@@ -11,6 +11,7 @@ import { t, type Lang } from "@/lib/i18n";
 import { tts, TtsError, classifyVoiceFailure, type VoiceFailure } from "@/lib/tts";
 import type { VoiceGender } from "@/lib/tts.shared";
 import { cn } from "@/lib/utils";
+import { needsServerStt, startServerRecording, transcribe } from "@/lib/stt";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -191,15 +192,49 @@ function Cockpit() {
     }
   }
 
+  async function listenViaServer() {
+    const turn = turnRef.current;
+    let recording: Awaited<ReturnType<typeof startServerRecording>>;
+    try {
+      recording = await startServerRecording(setLevel);
+    } catch {
+      toast.error(lang === "kk" ? "Микрофонға рұқсат беріңіз (браузер баптаулары)." : "Разрешите доступ к микрофону в настройках браузера.");
+      return;
+    }
+    const handle = { stop: () => recording.stop(), abort: () => recording.cancel(), onend: null, onerror: null, onresult: null };
+    recRef.current = handle;
+    setMode("listening");
+    const wav = await recording.result;
+    if (recRef.current !== handle || turnRef.current !== turn) return;
+    recRef.current = null;
+    setMode("idle");
+    if (!wav) { toast.error(lang === "kk" ? "Дауыс естілмеді, қайталап көріңіз." : "Речь не распознана, попробуйте ещё раз."); return; }
+    setMode("thinking");
+    try {
+      const text = await transcribe(wav, lang, sessionId);
+      if (turnRef.current !== turn) return;
+      setMode("idle");
+      if (!text) { toast.error(lang === "kk" ? "Дауыс естілмеді, қайталап көріңіз." : "Речь не распознана, попробуйте ещё раз."); return; }
+      setInput(text);
+      void send(text);
+    } catch {
+      if (turnRef.current !== turn) return;
+      setMode("idle");
+      toast.error(lang === "kk" ? "Сөзді тану уақытша қолжетімсіз. Мәтінмен жазыңыз." : "Распознавание речи временно недоступно. Напишите текстом.");
+    }
+  }
+
   async function toggleMic() {
     if (mode === "listening") { recRef.current?.stop(); return; }
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) { toast.error(L.noMic); return; }
+    const serverStt = needsServerStt(lang, Boolean(SR));
+    if (!SR && !navigator.mediaDevices?.getUserMedia) { toast.error(L.noMic); return; }
     if (busyRef.current) return;
     turnRef.current += 1;
     cancelRecognition();
     tts.cancel();
     if (voiceOn) void tts.unlock().catch(handleVoiceError);
+    if (serverStt) { await listenViaServer(); return; }
     const rec = new SR();
     rec.lang = lang === "kk" ? "kk-KZ" : "ru-RU";
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;

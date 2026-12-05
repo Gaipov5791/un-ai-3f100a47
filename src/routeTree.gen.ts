@@ -17,6 +17,7 @@ import { Route as ApiPublicAssistantRouteImport } from './routes/api/public/assi
 import { Route as ApiPublicCancelBookingRouteImport } from './routes/api/public/cancel-booking'
 import { Route as ApiPublicCheckAvailabilityRouteImport } from './routes/api/public/check-availability'
 import { Route as ApiPublicCreateBookingRouteImport } from './routes/api/public/create-booking'
+import { Route as ApiPublicSttRouteImport } from './routes/api/public/stt'
 import { Route as ApiPublicTtsRouteImport } from './routes/api/public/tts'
 
 const IndexRoute = IndexRouteImport.update({
@@ -59,6 +60,11 @@ const ApiPublicCreateBookingRoute = ApiPublicCreateBookingRouteImport.update({
   path: '/api/public/create-booking',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicSttRoute = ApiPublicSttRouteImport.update({
+  id: '/api/public/stt',
+  path: '/api/public/stt',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicTtsRoute = ApiPublicTtsRouteImport.update({
   id: '/api/public/tts',
   path: '/api/public/tts',
@@ -73,6 +79,7 @@ export interface FileRoutesByFullPath {
   '/api/public/cancel-booking': typeof ApiPublicCancelBookingRoute
   '/api/public/check-availability': typeof ApiPublicCheckAvailabilityRoute
   '/api/public/create-booking': typeof ApiPublicCreateBookingRoute
+  '/api/public/stt': typeof ApiPublicSttRoute
   '/api/public/tts': typeof ApiPublicTtsRoute
 }
 export interface FileRoutesByTo {
@@ -83,6 +90,7 @@ export interface FileRoutesByTo {
   '/api/public/cancel-booking': typeof ApiPublicCancelBookingRoute
   '/api/public/check-availability': typeof ApiPublicCheckAvailabilityRoute
   '/api/public/create-booking': typeof ApiPublicCreateBookingRoute
+  '/api/public/stt': typeof ApiPublicSttRoute
   '/api/public/tts': typeof ApiPublicTtsRoute
 }
 export interface FileRoutesById {
@@ -95,6 +103,7 @@ export interface FileRoutesById {
   '/api/public/cancel-booking': typeof ApiPublicCancelBookingRoute
   '/api/public/check-availability': typeof ApiPublicCheckAvailabilityRoute
   '/api/public/create-booking': typeof ApiPublicCreateBookingRoute
+  '/api/public/stt': typeof ApiPublicSttRoute
   '/api/public/tts': typeof ApiPublicTtsRoute
 }
 export interface FileRouteTypes {
@@ -107,6 +116,7 @@ export interface FileRouteTypes {
     | '/api/public/cancel-booking'
     | '/api/public/check-availability'
     | '/api/public/create-booking'
+    | '/api/public/stt'
     | '/api/public/tts'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -117,6 +127,7 @@ export interface FileRouteTypes {
     | '/api/public/cancel-booking'
     | '/api/public/check-availability'
     | '/api/public/create-booking'
+    | '/api/public/stt'
     | '/api/public/tts'
   id:
     | '__root__'
@@ -128,6 +139,7 @@ export interface FileRouteTypes {
     | '/api/public/cancel-booking'
     | '/api/public/check-availability'
     | '/api/public/create-booking'
+    | '/api/public/stt'
     | '/api/public/tts'
   fileRoutesById: FileRoutesById
 }
@@ -139,6 +151,7 @@ export interface RootRouteChildren {
   ApiPublicCancelBookingRoute: typeof ApiPublicCancelBookingRoute
   ApiPublicCheckAvailabilityRoute: typeof ApiPublicCheckAvailabilityRoute
   ApiPublicCreateBookingRoute: typeof ApiPublicCreateBookingRoute
+  ApiPublicSttRoute: typeof ApiPublicSttRoute
   ApiPublicTtsRoute: typeof ApiPublicTtsRoute
 }
 
@@ -200,6 +213,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicCreateBookingRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/stt': {
+      id: '/api/public/stt'
+      path: '/api/public/stt'
+      fullPath: '/api/public/stt'
+      preLoaderRoute: typeof ApiPublicSttRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/tts': {
       id: '/api/public/tts'
       path: '/api/public/tts'
@@ -229,6 +249,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicCancelBookingRoute: ApiPublicCancelBookingRoute,
   ApiPublicCheckAvailabilityRoute: ApiPublicCheckAvailabilityRoute,
   ApiPublicCreateBookingRoute: ApiPublicCreateBookingRoute,
+  ApiPublicSttRoute: ApiPublicSttRoute,
   ApiPublicTtsRoute: ApiPublicTtsRoute,
 }
 export const routeTree = rootRouteImport
