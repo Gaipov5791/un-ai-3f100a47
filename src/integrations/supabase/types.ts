@@ -26,6 +26,7 @@ export type Database = {
           status: string
           symptoms: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           doctor_id: string
@@ -68,27 +69,28 @@ export type Database = {
       call_logs: {
         Row: {
           created_at: string
-          entities: Json
+          entities: NonNullable<Json>
           id: string
           language: string
           summary: string | null
-          transcript: Json
+          transcript: NonNullable<Json>
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
-          entities?: Json
+          entities?: NonNullable<Json>
           id?: string
           language?: string
           summary?: string | null
-          transcript?: Json
+          transcript?: NonNullable<Json>
         }
         Update: {
           created_at?: string
-          entities?: Json
+          entities?: NonNullable<Json>
           id?: string
           language?: string
           summary?: string | null
-          transcript?: Json
+          transcript?: NonNullable<Json>
         }
         Relationships: []
       }
@@ -102,6 +104,7 @@ export type Database = {
           specialty_ru: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           full_name: string
@@ -130,6 +133,7 @@ export type Database = {
           slot_time: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           doctor_id: string
           id?: string
@@ -163,6 +167,7 @@ export type Database = {
           per_user_monthly_chars: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           enabled?: boolean
           global_monthly_chars?: number
@@ -190,6 +195,7 @@ export type Database = {
           session_id: string
           voice: string
         }
+        ComputedFields: never
         Insert: {
           cached?: boolean
           chars: number
@@ -214,6 +220,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           role: Database["public"]["Enums"]["app_role"]
@@ -242,7 +249,8 @@ export type Database = {
         Returns: string
       }
       cancel_appointment: { Args: { _appt_id: string }; Returns: boolean }
-      get_tts_admin_stats: { Args: never; Returns: Json }
+      ensure_schedule: { Args: { _days?: number }; Returns: number }
+      get_tts_admin_stats: { Args: Record<PropertyKey, never>; Returns: Json }
       get_tts_quota: { Args: { _session_id: string }; Returns: Json }
       has_role: {
         Args: {
@@ -260,6 +268,7 @@ export type Database = {
         }
         Returns: Json
       }
+      reset_demo_data: { Args: Record<PropertyKey, never>; Returns: Json }
       update_tts_settings: {
         Args: {
           _daily: number

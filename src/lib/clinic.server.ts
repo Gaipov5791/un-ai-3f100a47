@@ -11,7 +11,24 @@ export const availabilityInput = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
+export const SCHEDULE_DAYS = 14;
+
+/** Keeps free slots open SCHEDULE_DAYS ahead for every active doctor; never touches existing slots. */
+export async function ensureSchedule() {
+  const s = await db();
+  const { error } = await s.rpc("ensure_schedule", { _days: SCHEDULE_DAYS });
+  if (error) console.error("ensure_schedule failed", error.message);
+}
+
+export async function resetDemoData() {
+  const s = await db();
+  const { data, error } = await s.rpc("reset_demo_data");
+  if (error) throw error;
+  return z.object({ appointments: z.number(), call_logs: z.number(), old_slots: z.number(), new_slots: z.number() }).parse(data);
+}
+
 export async function checkAvailability(input: z.infer<typeof availabilityInput>) {
+  await ensureSchedule();
   const s = await db();
   let dq = s.from("doctors").select("id, full_name, specialty_ru, specialty_ky, room, status").eq("status", "active");
   if (input.doctor_id) dq = dq.eq("id", input.doctor_id);

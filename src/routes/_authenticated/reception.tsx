@@ -2,11 +2,12 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { ArrowLeft, CalendarDays, LogOut, Radio, Volume2, X } from "lucide-react";
+import { ArrowLeft, CalendarDays, LogOut, Radio, Trash2, Volume2, X } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import { listAppointments, cancelFromReception, bookFromReception, getStaffStatus } from "@/lib/reception.functions";
+import { listAppointments, cancelFromReception, bookFromReception, getStaffStatus, syncSchedule, clearTestData } from "@/lib/reception.functions";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -28,7 +29,7 @@ export const Route = createFileRoute("/_authenticated/reception")({
   component: Reception,
 });
 
-const days = Array.from({ length: 7 }, (_, i) => {
+const days = Array.from({ length: 14 }, (_, i) => {
   const d = new Date(); d.setDate(d.getDate() + i);
   return d.toISOString().slice(0, 10);
 });
@@ -61,6 +62,26 @@ function Reception() {
   const staff = useQuery({ queryKey: ["staff"], queryFn: () => staffFn() });
   const appts = useQuery({ queryKey: ["appointments"], queryFn: () => fetchAppts(), enabled: staff.data?.isStaff === true });
   const navigate = useNavigate();
+  const syncFn = useServerFn(syncSchedule);
+  const clearFn = useServerFn(clearTestData);
+  const [clearing, setClearing] = useState(false);
+  const isStaff = staff.data?.isStaff === true;
+  useEffect(() => {
+    if (!isStaff) return;
+    syncFn().then(() => qc.invalidateQueries({ queryKey: ["slots"] })).catch(() => {});
+  }, [isStaff, syncFn, qc]);
+  async function clearAll() {
+    setClearing(true);
+    try {
+      const r = await clearFn();
+      toast.success(`Очищено: записей ${r.appointments}, диалогов ${r.call_logs}. Расписание открыто на 14 дней.`);
+    } catch {
+      toast.error("Не удалось очистить данные");
+    } finally {
+      setClearing(false);
+      qc.invalidateQueries();
+    }
+  }
   async function signOut() {
     await qc.cancelQueries(); qc.clear();
     await supabase.auth.signOut();
@@ -112,9 +133,24 @@ function Reception() {
         <Button variant="ghost" size="sm" onClick={signOut} aria-label="Выйти"><LogOut /> <span className="hidden sm:inline">Выйти</span></Button></div>
       </header>
 
-      <div className="mt-4 flex gap-2" role="tablist" aria-label="Разделы пульта">
+      <div className="mt-4 flex items-center gap-2" role="tablist" aria-label="Разделы пульта">
         <button role="tab" aria-selected={view === "schedule"} onClick={() => setView("schedule")} className={cn("flex items-center gap-2 rounded-full border px-4 py-2 text-xs transition", view === "schedule" ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground")}><CalendarDays className="h-4 w-4" /> Расписание</button>
         <button role="tab" aria-selected={view === "voice"} onClick={() => setView("voice")} className={cn("flex items-center gap-2 rounded-full border px-4 py-2 text-xs transition", view === "voice" ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground")}><Volume2 className="h-4 w-4" /> Расход голоса</button>
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button variant="outline" size="sm" className="ml-auto rounded-full text-xs" disabled={clearing} aria-label="Очистить тестовые данные"><Trash2 /> <span className="hidden sm:inline">Очистить тестовые данные</span></Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Очистить тестовые данные?</AlertDialogTitle>
+              <AlertDialogDescription>Будут удалены все записи пациентов и история диалогов ассистента, занятые окна станут свободными, а расписание откроется на 14 дней вперёд. Отменить это действие нельзя.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Отмена</AlertDialogCancel>
+              <AlertDialogAction onClick={clearAll}>Очистить</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
 
       {view === "voice" ? (

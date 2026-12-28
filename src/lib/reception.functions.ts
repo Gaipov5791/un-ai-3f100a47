@@ -41,6 +41,23 @@ export const bookFromReception = createServerFn({ method: "POST" })
     return createBooking({ ...data, language: "ru" });
   });
 
+export const syncSchedule = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await assertStaff(context);
+    const { ensureSchedule } = await import("@/lib/clinic.server");
+    await ensureSchedule();
+    return { ok: true };
+  });
+
+export const clearTestData = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await assertStaff(context);
+    const { resetDemoData } = await import("@/lib/clinic.server");
+    return resetDemoData();
+  });
+
 export const getStaffStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {

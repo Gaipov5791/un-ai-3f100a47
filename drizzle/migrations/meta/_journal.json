@@ -29,6 +29,13 @@
       "when": 1795869445712,
       "tag": "0003_add_azure_tts_usage_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798449032175,
+      "tag": "0004_schedule_autofill_and_demo_reset",
+      "breakpoints": true
     }
   ]
 }
